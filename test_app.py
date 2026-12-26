@@ -17,3 +17,9 @@ def test_flow():
         a = h("/api/login", "admin@demo.io", "admin-pass-1")
         assert c.post("/api/admin/users/2/plan/ultra", headers=a).status_code == 200
         assert c.get("/api/admin/overview", headers=a).json()["logs"]
+
+def test_postgres_url_uses_psycopg3():
+    from core import normalize_database_url
+    assert normalize_database_url("postgres://user:pass@host:5432/db") == "postgresql+psycopg://user:pass@host:5432/db"
+    assert normalize_database_url("postgresql://user:pass@host:5432/db") == "postgresql+psycopg://user:pass@host:5432/db"
+    assert normalize_database_url("sqlite:///test.db") == "sqlite:///test.db"
