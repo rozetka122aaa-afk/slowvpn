@@ -101,7 +101,8 @@ def telegram_auth(payload: TelegramAuth, db=Db):
     if u is None:
         full_name = " ".join(x for x in [tg.get("first_name"), tg.get("last_name")] if x).strip() or "Telegram user"
         u = new_user(db, full_name, tg_id=tg_id, email=None, password=None)
-    return {"token": token(u.id), "user": {"id": u.id, "name": u.name}}
+    apply_owner_role(db, u)
+    return {"token": token(u.id), "user": {"id": u.id, "name": u.name, "role": u.role}}
 
 @app.post("/api/register")
 def register(c: Creds, db=Db):
