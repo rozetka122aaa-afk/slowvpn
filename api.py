@@ -1,4 +1,6 @@
-import os, hmac, hashlib, time, secrets, json
+import os, hmac, hashlib, time, secrets, json, smtplib
+from email.message import EmailMessage
+from datetime import datetime, timedelta
 import urllib.parse
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -21,7 +23,7 @@ def token(uid):
 
 @asynccontextmanager
 async def life(_): init(); yield
-app = FastAPI(title="SlowVPN DEMO", lifespan=life)
+app = FastAPI(title="SlowVPN", lifespan=life)
 
 @app.exception_handler(Err)
 def on_err(_, e): return JSONResponse({"detail": str(e)}, 400)
@@ -50,6 +52,9 @@ class Creds(BaseModel):
     email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=100)
     password: str = Field(min_length=8, max_length=100)
     ref: int | None = None
+class VerifyEmail(BaseModel):
+    email: str = Field(max_length=100)
+    code: str = Field(pattern=r"^\\d{6}$")
 class TelegramAuth(BaseModel):
     init_data: str = Field(min_length=1, max_length=8192)
 class Conn(BaseModel):
@@ -64,9 +69,15 @@ class Patch(BaseModel):
 
 @app.get("/healthz")
 def healthz():
-    return {"status": "ok", "mode": "demo"}
+    return {"status": "ok", "mode": "portal", "vpn_node_configured": bool(os.getenv("VPN_NODE_ENDPOINT"))}
 
 @app.get("/")
+@app.get("/pricing")
+@app.get("/servers")
+@app.get("/about")
+@app.get("/support")
+@app.get("/account")
+@app.get("/admin")
 def index(): return FileResponse("web/index.html")
 
 def verify_telegram_init_data(init_data: str):
@@ -100,20 +111,63 @@ def telegram_auth(payload: TelegramAuth, db=Db):
     u = db.scalar(select(User).where(User.tg_id == tg_id))
     if u is None:
         full_name = " ".join(x for x in [tg.get("first_name"), tg.get("last_name")] if x).strip() or "Telegram user"
-        u = new_user(db, full_name, tg_id=tg_id, email=None, password=None)
+        u = new_user(db, full_name, tg_id=tg_id, email=None, password=None, is_verified=True)
+    u.is_verified = True
     apply_owner_role(db, u)
     return {"token": token(u.id), "user": {"id": u.id, "name": u.name, "role": u.role}}
+
+def send_verification(email, code):
+    host = os.getenv("SMTP_HOST", "").strip()
+    user = os.getenv("SMTP_USER", "").strip()
+    password = os.getenv("SMTP_PASSWORD", "")
+    sender = os.getenv("SMTP_FROM", user).strip()
+    if not all([host, user, password, sender]):
+        raise HTTPException(503, "Email-подтверждение пока не настроено. Используйте вход через Telegram.")
+    msg = EmailMessage()
+    msg["Subject"] = "Код подтверждения SlowVPN"
+    msg["From"] = sender
+    msg["To"] = email
+    msg.set_content(f"Ваш код подтверждения SlowVPN: {code}. Он действует 15 минут.")
+    with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "587")), timeout=15) as smtp:
+        smtp.starttls()
+        smtp.login(user, password)
+        smtp.send_message(msg)
+
+def verification_digest(uid, code):
+    return hashlib.sha256(f"{uid}:{code}:{SECRET}".encode()).hexdigest()
 
 @app.post("/api/register")
 def register(c: Creds, db=Db):
     email = c.email.lower()
     if db.scalar(select(User).where(User.email == email)): raise Err("Email уже занят")
-    u = new_user(db, email.split("@")[0], c.ref, email=email, password=hash_pw(c.password))
-    return {"token": token(u.id)}
+    if not all(os.getenv(k) for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD")):
+        raise HTTPException(503, "Email-подтверждение не настроено. Войдите через Telegram.")
+    u = new_user(db, email.split("@")[0], c.ref, email=email, password=hash_pw(c.password), is_verified=False)
+    code = f"{secrets.randbelow(1000000):06d}"
+    db.add(EmailVerification(user_id=u.id, code_hash=verification_digest(u.id, code), expires=datetime.utcnow()+timedelta(minutes=15)))
+    send_verification(email, code)
+    return {"verification_required": True, "message": "Код отправлен на email."}
+
+@app.post("/api/verify-email")
+def verify_email(c: VerifyEmail, db=Db):
+    email = c.email.lower()
+    u = db.scalar(select(User).where(User.email == email))
+    if not u: raise HTTPException(400, "Неверный email или код")
+    v = db.scalar(select(EmailVerification).where(EmailVerification.user_id == u.id, EmailVerification.used == False).order_by(EmailVerification.id.desc()))
+    if not v or v.expires < datetime.utcnow() or v.attempts >= 5:
+        raise HTTPException(400, "Код истёк. Запросите новый.")
+    v.attempts += 1
+    if not hmac.compare_digest(v.code_hash, verification_digest(u.id, c.code)):
+        raise HTTPException(400, "Неверный код")
+    v.used = True
+    u.is_verified = True
+    return {"token": token(u.id), "user": {"id": u.id, "name": u.name}}
+
 @app.post("/api/login")
 def login(c: Creds, db=Db):
     u = db.scalar(select(User).where(User.email == c.email.lower()))
     if not u or not check_pw(c.password, u.password): raise Err("Неверный email или пароль")
+    if not u.is_verified: raise HTTPException(403, "Подтвердите email перед входом.")
     return {"token": token(u.id)}
 
 @app.get("/api/me")
@@ -121,12 +175,13 @@ def me(u=Depends(auth), db=Db): return profile(db, u)
 @app.get("/api/servers")
 def get_servers(db=Db): return servers(db)
 @app.post("/api/connect")
-def api_connect(c: Conn, u=Depends(auth), db=Db): return view(db, connect(db, u, **c.model_dump()))
+def api_connect(c: Conn, u=Depends(auth), db=Db):
+    raise HTTPException(503, "Реальный VPN-узел ещё не подключён.")
 @app.post("/api/disconnect")
 def api_disconnect(u=Depends(auth), db=Db): disconnect(db, u); return {"ok": True}
 @app.post("/api/buy/{plan}")
 def api_buy(plan: str, u=Depends(auth), db=Db):
-    u = db.get(User, u.id); buy(db, u, plan); return {"demo": True}
+    raise HTTPException(503, "Оплата ещё не подключена. Тарифы пока нельзя приобрести.")
 @app.get("/api/admin/overview")
 def overview(a=Depends(admin), db=Db):
     users = db.scalars(select(User)).all()
