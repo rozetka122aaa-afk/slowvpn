@@ -1,36 +1,35 @@
-# SlowVPN — Product UI
+# SlowVPN — Account Workspace
 
-## Product purpose
-SlowVPN is an account control surface, not a marketing website. The default route is the authenticated account dashboard. Users come here to inspect their account, understand access availability, view their plan, browse configured locations, and sign out.
+## Product
+A premium account control panel, not a marketing site. The default route is /account. The primary job is to let an authenticated customer understand account identity, subscription state, and whether the network is actually available.
 
-## Visual system
-- Canvas: near-black green charcoal #101614; panels #171F1C and #1C2622; borders #2A3731.
-- Text: #EDF2E9; muted #8B9A90; signal acid #C5F36A; unavailable/error #F07865.
-- Typography: Manrope for interface hierarchy; IBM Plex Mono for operational labels, identifiers and state.
-- Layout: compact operational console with a persistent left navigation on desktop and a horizontal compact navigation on mobile. Dense but breathable panels, square/4px corners, hairline borders.
-- Signature: a physical-feeling network path made from three labelled nodes and a broken route segment. It communicates a real unavailable gateway state, never a live connection.
-- Avoid: marketing hero sections, project-story copy, generic gradient blobs, glassmorphism, floating decorative cards, fake maps, decorative 3D, fake latency/traffic/uptime, oversized slogans.
+## Art direction
+- Editorial product interface: warm mineral paper canvas, deep marine-blue navigation, white utility surfaces, restrained lime action accent, orange/red only for unavailable states.
+- DM Sans for UI hierarchy; DM Mono for technical labels and identifiers.
+- Distinctive visual: custom vector route map with topographic contours and an explicitly unavailable gateway. It is a product illustration, not a live map or fabricated telemetry.
+- Dense but calm layout; asymmetric dashboard composition; 12–15px card radii; precise borders and low-contrast shadows.
+- No generic gradients, glassmorphism, neon cyberpunk, decorative 3D blobs, marketing slogans, filler cards, fabricated statistics, or fake connection states.
 
-## Information architecture
-- / and /account: account dashboard (default product entry point).
-- /servers: configured location directory with truthful offline state.
-- /pricing: current plan and billing availability.
-- /support: concise account and connectivity help.
-- /admin: owner-only operational user overview.
+## Routes
+- / and /account: authenticated account workspace; signed-out state offers email and Telegram authentication.
+- /servers: configured locations and truthful node state.
+- /pricing: current plan and explicit billing availability.
+- /support: concise help.
+- /admin: owner-only overview.
 
-## Interaction contract
-- Dashboard refresh fetches /api/me and rerenders from returned data.
-- Copy account ID copies the actual profile ref.
-- Logout clears the local bearer token and returns to account sign-in.
-- Location refresh fetches /api/servers; location states are rendered offline until verified by infrastructure.
-- Telegram Mini App authentication uses signed initData; email signup requires SMTP email verification.
-- Connect and purchase remain disabled until a real VPN node and payment provider are integrated. Never simulate successful actions.
-- Admin overview renders only fields actually returned by /api/admin/overview.
-- Every action must have a real effect; do not ship decorative/inert controls.
-- No fabricated devices, sessions, data usage, traffic, latency, payment history, or online states.
+## Real interactions
+- Email login, email registration, six-digit verification, Telegram Mini App auth.
+- Refresh profile using GET /api/me.
+- Copy actual account reference.
+- Logout clears the local bearer token.
+- Location list loads from GET /api/servers.
+- Admin overview loads from GET /api/admin/overview only for an admin.
+- SPA navigation uses delegated click handling and supports browser back/forward.
+- Password visibility toggle and accessible auth tabs.
+- Connect and payment controls remain disabled until actual infrastructure/provider integrations are live.
+
+## Data integrity
+Never display fabricated ping, traffic, uptime, active sessions, device counts, payment history, or successful VPN status. Server online flags are not proof of a working VPN tunnel; the UI labels all unverified nodes offline.
 
 ## Responsive and accessibility
-- Desktop: fixed-width sidebar, fluid content, two-column operational dashboard.
-- Tablet: sidebar narrows and dashboard stacks.
-- Mobile: horizontal scrollable nav, one-column panels, touch-sized controls.
-- Keyboard-visible focus, semantic links/buttons, readable contrast, reduced-motion support.
+Desktop: persistent left rail and asymmetric dashboard grid. Mobile: compact horizontal navigation, stacked cards, no horizontal overflow. Keyboard focus visible, semantic controls, readable contrast, reduced-motion support.
