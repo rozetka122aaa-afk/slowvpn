@@ -80,6 +80,13 @@ def init():
         if email and pw and not db.scalar(select(User).where(User.email == email)):
             new_user(db, "Admin", email=email, password=hash_pw(pw), role="admin")
 
+def apply_owner_role(db, u):
+    """Grant admin rights only to the explicitly configured Telegram owner."""
+    owner_id = os.getenv("OWNER_ID", "").strip()
+    if owner_id and u.tg_id and hmac.compare_digest(str(u.tg_id), owner_id):
+        u.role = "admin"
+    return u
+
 def new_user(db, name, ref=None, **kw):
     u = User(name=name, **kw); db.add(u); db.flush()
     db.add(Subscription(user_id=u.id))
