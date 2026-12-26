@@ -1,22 +1,49 @@
 services:
   db:
     image: postgres:16
-    environment: {POSTGRES_PASSWORD: demo}
-    volumes: [pg:/var/lib/postgresql/data]
-    healthcheck: {test: pg_isready -U postgres, interval: 3s, retries: 20}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-slowvpn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-slowvpn}
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
   web:
     build: .
+    restart: unless-stopped
     command: uvicorn api:app --host 0.0.0.0 --port 8000
-    ports: ["127.0.0.1:8000:8000"]
+    ports:
+      - "${PORT:-8000}:8000"
     env_file: .env
-    environment: {DATABASE_URL: "postgresql+psycopg://postgres:demo@db/postgres"}
-    depends_on: {db: {condition: service_healthy}}
-    healthcheck: {test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://localhost:8000')"], interval: 3s, retries: 20}
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-slowvpn}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-slowvpn}"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u;u.urlopen('http://localhost:8000/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
   bot:
     build: .
-    profiles: [bot]
+    profiles: ["bot"]
+    restart: unless-stopped
     command: python bot.py
     env_file: .env
-    environment: {DATABASE_URL: "postgresql+psycopg://postgres:demo@db/postgres"}
-    depends_on: {web: {condition: service_healthy}}
-volumes: {pg: {}}
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-slowvpn}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-slowvpn}"
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+volumes:
+  pg:
