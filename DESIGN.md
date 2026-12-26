@@ -1,27 +1,36 @@
-# SlowVPN Design System
+# SlowVPN — Product UI
 
-## Product intent
-SlowVPN is a transparent account portal for a future private-network service. The interface must never present simulated traffic, latency, purchases, or VPN sessions as real. When infrastructure is missing, show a clear unavailable state.
+## Product purpose
+SlowVPN is an account control surface, not a marketing website. The default route is the authenticated account dashboard. Users come here to inspect their account, understand access availability, view their plan, browse configured locations, and sign out.
 
-## Visual direction
-- Palette: Chalk Paper #EFEEE8, Porcelain #F8F7F2, Graphite Ink #1C2427, Signal Vermilion #E85C3B, Deep Slate #202A2E, Sea Glass #B9D9CB, Muted Alloy #687276.
-- Typography: Manrope for display and interface; DM Mono for technical labels, statuses and identifiers.
-- Layout: restrained technical editorial system. Paper-like canvas, crisp hairline rules, square-cornered surfaces, compact technical metadata, large typographic statements and generous spacing.
-- Signature: an illustrated route schematic connecting device, gateway and network. It is explicitly labeled conceptual / not live data; it must never imply an active VPN tunnel.
-- Avoid: glassmorphism, generic neon gradients, floating dashboard cards, decorative 3D cubes, fake telemetry, and ornamental motion without meaning.
+## Visual system
+- Canvas: near-black green charcoal #101614; panels #171F1C and #1C2622; borders #2A3731.
+- Text: #EDF2E9; muted #8B9A90; signal acid #C5F36A; unavailable/error #F07865.
+- Typography: Manrope for interface hierarchy; IBM Plex Mono for operational labels, identifiers and state.
+- Layout: compact operational console with a persistent left navigation on desktop and a horizontal compact navigation on mobile. Dense but breathable panels, square/4px corners, hairline borders.
+- Signature: a physical-feeling network path made from three labelled nodes and a broken route segment. It communicates a real unavailable gateway state, never a live connection.
+- Avoid: marketing hero sections, project-story copy, generic gradient blobs, glassmorphism, floating decorative cards, fake maps, decorative 3D, fake latency/traffic/uptime, oversized slogans.
 
-## Interaction rules
-- Navigation uses real route URLs: /, /servers, /pricing, /about, /support, /account, /admin.
-- Telegram Mini App authentication is automatic only when signed Telegram initData is present.
-- Email signup requires a short-lived one-time code delivered through configured SMTP.
-- Admin UI and bot command are restricted to the configured Telegram owner.
-- Do not use browser alert/confirm dialogs for product feedback.
-- Do not show fake ping, load, session, bandwidth, payment or uptime values.
-- Connect/disconnect and purchase actions remain unavailable until a real VPN node and payment provider are integrated.
-- All interactive controls must be keyboard reachable and have visible focus.
-- Respect prefers-reduced-motion; decorative visuals must not be required for navigation.
+## Information architecture
+- / and /account: account dashboard (default product entry point).
+- /servers: configured location directory with truthful offline state.
+- /pricing: current plan and billing availability.
+- /support: concise account and connectivity help.
+- /admin: owner-only operational user overview.
 
-## Responsive behavior
-- Desktop: horizontal navigation, split editorial hero, three-column information cards.
-- Tablet/mobile: compact navigation, stacked hero and one-column cards, no horizontal overflow.
-- Preserve readable text contrast and touch-friendly control sizes.
+## Interaction contract
+- Dashboard refresh fetches /api/me and rerenders from returned data.
+- Copy account ID copies the actual profile ref.
+- Logout clears the local bearer token and returns to account sign-in.
+- Location refresh fetches /api/servers; location states are rendered offline until verified by infrastructure.
+- Telegram Mini App authentication uses signed initData; email signup requires SMTP email verification.
+- Connect and purchase remain disabled until a real VPN node and payment provider are integrated. Never simulate successful actions.
+- Admin overview renders only fields actually returned by /api/admin/overview.
+- Every action must have a real effect; do not ship decorative/inert controls.
+- No fabricated devices, sessions, data usage, traffic, latency, payment history, or online states.
+
+## Responsive and accessibility
+- Desktop: fixed-width sidebar, fluid content, two-column operational dashboard.
+- Tablet: sidebar narrows and dashboard stacks.
+- Mobile: horizontal scrollable nav, one-column panels, touch-sized controls.
+- Keyboard-visible focus, semantic links/buttons, readable contrast, reduced-motion support.
