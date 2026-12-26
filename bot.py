@@ -1,4 +1,4 @@
-import asyncio, os
+import os
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart, CommandObject
 from aiogram.types import Message, CallbackQuery, ReplyKeyboardMarkup as RK, KeyboardButton as KB, InlineKeyboardMarkup as IM, InlineKeyboardButton as IB, MenuButtonWebApp, WebAppInfo
@@ -56,31 +56,8 @@ async def admin_panel(m: Message):
     await m.answer(report)
 
 @dp.callback_query()
-async def click(q: CallbackQuery):
-    action, _, arg = q.data.partition(":")
-    try:
-        with DB.begin() as db:
-            u = user(db, q.from_user)
-            if action in ("c", "s"): connect(db, u, arg, slow=action == "s")
-            elif action == "d": disconnect(db, u)
-            elif action == "p": raise Err("Оплата ещё не подключена.")
-            elif action == "b":
-                if plan_of(db, u)[0] == "free": raise Err("Ping Boost доступен с Pro")
-                a = active(db, u)
-                if not a: raise Err("Сначала подключитесь")
-                a.boost = True
-    except Err as e: return await q.answer(str(e), show_alert=True)
-    await q.answer("Готово")
-    if action == "d":
-        await q.message.edit_text("DEMO MODE\nDisconnecting…"); await asyncio.sleep(1.5)
-    with DB.begin() as db:
-        u = user(db, q.from_user); text, markup = status(db, u); a = active(db, u)
-        wait = view(db, a)["wait"] if a else 0
-    msg = await q.message.answer(text, reply_markup=markup) if action != "d" else await q.message.edit_text(text, reply_markup=markup)
-    if action in ("c", "s"):
-        await asyncio.sleep(wait + .2)
-        with DB.begin() as db: text, markup = status(db, user(db, q.from_user))
-        if text != msg.text: await msg.edit_text(text, reply_markup=markup)
+async def unavailable_action(q: CallbackQuery):
+    await q.answer("Функция недоступна до подключения реального VPN-узла или оплаты.", show_alert=True)
 
 async def main():
     init()
