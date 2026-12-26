@@ -49,7 +49,9 @@ class Server(Row, Base):
     code: Mapped[str] = col(unique=True)
     name: Mapped[str]
     flag: Mapped[str]
-    online: Mapped[bool] = col(default=True)
+    ping: Mapped[int] = col(default=0)
+    load: Mapped[int] = col(default=0)
+    online: Mapped[bool] = col(default=False)
 class Session(Row, Base):
     __tablename__ = "sessions"
     user_id: Mapped[int] = col(ForeignKey("users.id"))
@@ -94,7 +96,11 @@ def init():
         if not db.scalar(select(Server)):
             for c, n, f in [("de","Германия","🇩🇪"),("nl","Нидерланды","🇳🇱"),("us","США","🇺🇸"),
                             ("pl","Польша","🇵🇱"),("fi","Финляндия","🇫🇮"),("ua","Украина","🇺🇦")]:
-                db.add(Server(code=c, name=n, flag=f, online=False))
+                db.add(Server(code=c, name=n, flag=f, ping=0, load=0, online=False))
+        for server in db.scalars(select(Server)).all():
+            server.online = False
+            server.ping = 0
+            server.load = 0
         email, pw = os.getenv("ADMIN_EMAIL"), os.getenv("ADMIN_PASSWORD")
         if email and pw and not db.scalar(select(User).where(User.email == email)):
             new_user(db, "Admin", email=email, password=hash_pw(pw), role="admin", is_verified=True)
