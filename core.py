@@ -5,7 +5,15 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column as col, sessio
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("slowvpn")
-engine = create_engine(os.getenv("DATABASE_URL", "sqlite:///slowvpn.db"))
+def normalize_database_url(url):
+    # Railway provides postgres:// or postgresql:// URLs; this project uses psycopg 3.
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://"):]
+    return url
+
+engine = create_engine(normalize_database_url(os.getenv("DATABASE_URL", "sqlite:///slowvpn.db")))
 DB = sessionmaker(engine, expire_on_commit=False)
 now = lambda: datetime.now(timezone.utc).replace(tzinfo=None)
 PLANS = {"free": dict(price=0, mb=100, delay=6), "pro": dict(price=4.99, mb=10240, delay=3),
