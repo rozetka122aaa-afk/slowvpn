@@ -54,7 +54,7 @@ class Creds(BaseModel):
     ref: int | None = None
 class VerifyEmail(BaseModel):
     email: str = Field(max_length=100)
-    code: str = Field(pattern=r"^\\d{6}$")
+    code: str = Field(pattern=r"^\d{6}$")
 class TelegramAuth(BaseModel):
     init_data: str = Field(min_length=1, max_length=8192)
 class Conn(BaseModel):
@@ -63,8 +63,6 @@ class Conn(BaseModel):
     boost: bool = False
     ad: bool = False
 class Patch(BaseModel):
-    ping: int = Field(ge=1, le=9999)
-    load: int = Field(ge=0, le=100)
     online: bool
 
 @app.get("/healthz")
@@ -178,7 +176,8 @@ def get_servers(db=Db): return servers(db)
 def api_connect(c: Conn, u=Depends(auth), db=Db):
     raise HTTPException(503, "Реальный VPN-узел ещё не подключён.")
 @app.post("/api/disconnect")
-def api_disconnect(u=Depends(auth), db=Db): disconnect(db, u); return {"ok": True}
+def api_disconnect(u=Depends(auth), db=Db):
+    raise HTTPException(503, "VPN-узел ещё не подключён.")
 @app.post("/api/buy/{plan}")
 def api_buy(plan: str, u=Depends(auth), db=Db):
     raise HTTPException(503, "Оплата ещё не подключена. Тарифы пока нельзя приобрести.")
