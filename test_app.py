@@ -1,22 +1,39 @@
 import os
-os.environ.update(DATABASE_URL="sqlite:///test.db", ADMIN_EMAIL="admin@demo.io", ADMIN_PASSWORD="admin-pass-1")
-if os.path.exists("test.db"): os.remove("test.db")
+os.environ.update(
+    DATABASE_URL="sqlite:///test.db",
+    ADMIN_EMAIL="admin@demo.io",
+    ADMIN_PASSWORD="admin-pass-1",
+    ENVIRONMENT="test",
+)
+for path in ("test.db",):
+    if os.path.exists(path):
+        os.remove(path)
+
 from fastapi.testclient import TestClient
 from api import app
 
-def test_flow():
+def test_portal_and_admin():
     with TestClient(app) as c:
-        h = lambda url, e, p: {"Authorization": "Bearer " + c.post(url, json={"email": e, "password": p}).json()["token"]}
-        u = h("/api/register", "a@b.io", "password123")
-        assert c.post("/api/connect", json={"code": "us"}, headers=u).status_code == 400
-        assert c.post("/api/buy/pro", headers=u).status_code == 200
-        assert c.post("/api/connect", json={"code": "us", "boost": True}, headers=u).json()["ping"] > 500
-        assert c.post("/api/disconnect", headers=u).status_code == 200
-        assert c.get("/api/me", headers=u).json()["count"] == 1
-        assert c.get("/api/admin/overview", headers=u).status_code == 403
-        a = h("/api/login", "admin@demo.io", "admin-pass-1")
-        assert c.post("/api/admin/users/2/plan/ultra", headers=a).status_code == 200
-        assert c.get("/api/admin/overview", headers=a).json()["logs"]
+        health = c.get("/healthz")
+        assert health.status_code == 200
+        assert health.json()["mode"] == "portal"
+        assert health.json()["vpn_node_configured"] is False
+        for path in ("/", "/servers", "/pricing", "/about", "/support", "/account", "/admin"):
+            assert c.get(path).status_code == 200
+
+        admin_login = c.post("/api/login", json={"email":"admin@demo.io","password":"admin-pass-1"})
+        assert admin_login.status_code == 200
+        admin = {"Authorization":"Bearer "+admin_login.json()["token"]}
+        assert c.get("/api/admin/overview", headers=admin).status_code == 200
+
+        assert c.post("/api/connect", json={"code":"de"}, headers=admin).status_code == 503
+        assert c.post("/api/buy/pro", headers=admin).status_code == 503
+
+def test_email_signup_requires_smtp_configuration():
+    with TestClient(app) as c:
+        r = c.post("/api/register", json={"email":"new@example.com","password":"password123"})
+        assert r.status_code == 503
+        assert "Telegram" in r.json()["detail"]
 
 def test_postgres_url_uses_psycopg3():
     from core import normalize_database_url
