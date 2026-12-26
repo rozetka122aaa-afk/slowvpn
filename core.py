@@ -1,4 +1,4 @@
-import os, random, hashlib, hmac, secrets, logging
+import os, hashlib, hmac, secrets, logging
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import create_engine, ForeignKey, select, Boolean
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column as col, sessionmaker
@@ -49,8 +49,6 @@ class Server(Row, Base):
     code: Mapped[str] = col(unique=True)
     name: Mapped[str]
     flag: Mapped[str]
-    ping: Mapped[int]
-    load: Mapped[int]
     online: Mapped[bool] = col(default=True)
 class Session(Row, Base):
     __tablename__ = "sessions"
@@ -94,9 +92,9 @@ def init():
             conn.execute(text("ALTER TABLE users ADD COLUMN is_verified BOOLEAN NOT NULL DEFAULT TRUE"))
     with DB.begin() as db:
         if not db.scalar(select(Server)):
-            for c, n, f, p in [("de","Германия","🇩🇪",38),("nl","Нидерланды","🇳🇱",45),("us","США","🇺🇸",142),
-                               ("pl","Польша","🇵🇱",31),("fi","Финляндия","🇫🇮",52),("ua","Украина","🇺🇦",18)]:
-                db.add(Server(code=c, name=n, flag=f, ping=p, load=random.randint(15, 85)))
+            for c, n, f in [("de","Германия","🇩🇪"),("nl","Нидерланды","🇳🇱"),("us","США","🇺🇸"),
+                            ("pl","Польша","🇵🇱"),("fi","Финляндия","🇫🇮"),("ua","Украина","🇺🇦")]:
+                db.add(Server(code=c, name=n, flag=f, online=False))
         email, pw = os.getenv("ADMIN_EMAIL"), os.getenv("ADMIN_PASSWORD")
         if email and pw and not db.scalar(select(User).where(User.email == email)):
             new_user(db, "Admin", email=email, password=hash_pw(pw), role="admin", is_verified=True)
@@ -140,28 +138,20 @@ def connect(db, u, code, slow=False, boost=False, ad=False):
     raise Err("VPN-узел ещё не настроен. Реальное подключение пока недоступно.")
 
 def disconnect(db, u):
-    s = active(db, u)
-    if not s: raise Err("Нет активного подключения")
-    left = PLANS[plan_of(db, u)[0]]["mb"] - (used(db, u) - traffic(s))
-    s.mb, s.ended = max(0, min(traffic(s), left)), now()
+    raise Err("VPN-узел ещё не подключён.")
 
-def view(db, s):
-    v = db.get(Server, s.server_id)
-    state = "Disconnected" if s.ended else "Connecting" if now() < s.ready_at else "Connected"
-    return dict(status=state, server=f"{v.flag} {v.name}", ping=v.ping + (500 if s.boost else 0),
-                seconds=seconds(s), wait=max(0, (s.ready_at - now()).total_seconds()),
-                mb=traffic(s), date=s.created.isoformat()[:16])
 
 def profile(db, u):
-    plan, exp = plan_of(db, u); ss = sessions(db, u); a = active(db, u)
+    plan, exp = plan_of(db, u)
     mine = lambda M, f: db.scalars(select(M).where(f == u.id).order_by(M.id.desc())).all()
-    return dict(name=u.name, email=u.email, role=u.role, plan=plan, expires=exp and exp.date().isoformat(),
-        limit=PLANS[plan]["mb"], used=used(db, u), active=a and view(db, a), count=len(ss),
-        time=sum(map(seconds, ss)), history=[view(db, s) for s in ss[:10]], ref=u.id,
+    return dict(
+        name=u.name, email=u.email, role=u.role, verified=u.is_verified,
+        plan=plan, expires=exp and exp.date().isoformat(), ref=u.id,
         referrals=len(mine(Referral, Referral.referrer_id)),
-        operations=[dict(plan=t.plan, amount=t.amount, date=t.created.date().isoformat()) for t in mine(Transaction, Transaction.user_id)],
-        notifications=[n.text for n in mine(Notification, Notification.user_id)[:5]])
+        operations=[], notifications=[n.text for n in mine(Notification, Notification.user_id)[:5]],
+        active=None, count=0, time=0, used=0, limit=0, history=[]
+    )
 
 def servers(db):
-    return [dict(code=s.code, name=s.name, flag=s.flag, ping=s.ping, load=s.load, online=s.online)
+    return [dict(code=s.code, name=s.name, flag=s.flag, online=s.online)
             for s in db.scalars(select(Server).order_by(Server.id))]
