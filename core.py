@@ -1,6 +1,6 @@
 import os, random, hashlib, hmac, secrets, logging
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import create_engine, ForeignKey, select
+from sqlalchemy import create_engine, ForeignKey, select, Boolean
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column as col, sessionmaker
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -30,6 +30,15 @@ class User(Row, Base):
     tg_id: Mapped[str | None] = col(unique=True)
     name: Mapped[str]
     role: Mapped[str] = col(default="user")
+    is_verified: Mapped[bool] = col(Boolean, default=False)
+class EmailVerification(Row, Base):
+    __tablename__ = "email_verifications"
+    user_id: Mapped[int] = col(ForeignKey("users.id"))
+    code_hash: Mapped[str]
+    expires: Mapped[datetime]
+    attempts: Mapped[int] = col(default=0)
+    used: Mapped[bool] = col(Boolean, default=False)
+
 class Subscription(Row, Base):
     __tablename__ = "subscriptions"
     user_id: Mapped[int] = col(ForeignKey("users.id"), unique=True)
@@ -79,6 +88,10 @@ def check_pw(p, h): return bool(h) and hmac.compare_digest(hash_pw(p, h.split("$
 
 def init():
     Base.metadata.create_all(engine)
+    from sqlalchemy import inspect, text
+    if "is_verified" not in {c["name"] for c in inspect(engine).get_columns("users")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN is_verified BOOLEAN NOT NULL DEFAULT TRUE"))
     with DB.begin() as db:
         if not db.scalar(select(Server)):
             for c, n, f, p in [("de","Германия","🇩🇪",38),("nl","Нидерланды","🇳🇱",45),("us","США","🇺🇸",142),
@@ -100,7 +113,7 @@ def new_user(db, name, ref=None, **kw):
     db.add(Subscription(user_id=u.id))
     if ref and ref != u.id and db.get(User, ref):
         db.add(Referral(referrer_id=ref, user_id=u.id))
-        db.add(Notification(user_id=ref, text=f"DEMO: новый реферал {name}"))
+        db.add(Notification(user_id=ref, text=f"Новый пользователь по вашей ссылке: {name}"))
     return u
 
 def plan_of(db, u):
@@ -125,6 +138,7 @@ def used(db, u): return round(sum(traffic(s) for s in sessions(db, u)), 2)
 
 def connect(db, u, code, slow=False, boost=False, ad=False):
     """code='roulette' picks a random server. Nothing touches the network."""
+    raise Err("VPN-узел ещё не настроен. Реальное подключение пока недоступно.")
     plan = plan_of(db, u)[0]
     if active(db, u): raise Err("Сначала отключитесь")
     if used(db, u) >= PLANS[plan]["mb"]: raise Err("Лимит демо-трафика исчерпан")
