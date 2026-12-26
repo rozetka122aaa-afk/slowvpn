@@ -57,7 +57,8 @@ async def click(q: CallbackQuery):
             elif action == "b":
                 if plan_of(db, u)[0] == "free": raise Err("Ping Boost доступен с Pro")
                 a = active(db, u)
-                if a: a.boost = True
+                if not a: raise Err("Сначала подключитесь")
+                a.boost = True
     except Err as e: return await q.answer(str(e), show_alert=True)
     await q.answer("DEMO")
     if action == "d":
