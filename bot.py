@@ -10,7 +10,8 @@ menu = RK(keyboard=[[KB(text=t) for t in M[i:i+2]] for i in range(0, 7, 2)], res
 kb = lambda *rows: IM(inline_keyboard=[[IB(text=t, callback_data=d)] for t, d in rows])
 
 def user(db, tg, ref=None):
-    return db.scalar(select(User).where(User.tg_id == str(tg.id))) or new_user(db, tg.full_name, ref, tg_id=str(tg.id))
+    u = db.scalar(select(User).where(User.tg_id == str(tg.id))) or new_user(db, tg.full_name, ref, tg_id=str(tg.id))
+    return apply_owner_role(db, u)
 
 def status(db, u):
     a = active(db, u)
