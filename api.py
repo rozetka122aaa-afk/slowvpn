@@ -185,11 +185,12 @@ def api_buy(plan: str, u=Depends(auth), db=Db):
 @app.get("/api/admin/overview")
 def overview(a=Depends(admin), db=Db):
     users = db.scalars(select(User)).all()
-    return dict(users=[dict(id=u.id, name=u.name, email=u.email, plan=plan_of(db, u)[0]) for u in users],
+    return dict(
+        users=[dict(id=u.id, name=u.name, email=u.email, role=u.role, verified=u.is_verified, plan=plan_of(db, u)[0]) for u in users],
+        verified=sum(1 for u in users if u.is_verified),
         signups=Counter(u.created.date().isoformat() for u in users),
-        sessions=len(db.scalars(select(Session)).all()),
-        revenue=round(sum(t.amount for t in db.scalars(select(Transaction))), 2),
-        logs=[f"{l.created:%d.%m %H:%M} {l.action}" for l in db.scalars(select(AdminLog).order_by(AdminLog.id.desc()).limit(20))])
+        logs=[f"{l.created:%d.%m %H:%M} {l.action}" for l in db.scalars(select(AdminLog).order_by(AdminLog.id.desc()).limit(20))]
+    )
 @app.get("/api/admin/users/{uid}")
 def user_card(uid: int, a=Depends(admin), db=Db):
     u = db.get(User, uid)
