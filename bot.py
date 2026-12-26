@@ -15,11 +15,7 @@ def user(db, tg, ref=None):
     return apply_owner_role(db, u)
 
 def status(db, u):
-    a = active(db, u)
-    if not a: return "VPN-узел не подключён. Реальное подключение пока недоступно.", None
-    v = view(db, a)
-    return (f"{v['status']}: {v['server']}\nПинг {v['ping']} мс\n⏱ {v['seconds']} с",
-            kb(("🔄 Обновить", "r"), ("Отключить", "d"), ("Ping Boost: сделать хуже", "b")))
+    return "VPN-узел не подключён. Реальное подключение пока недоступно.", None
 
 @dp.message(CommandStart())
 async def start(m: Message, command: CommandObject):
