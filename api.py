@@ -7,7 +7,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from core import *
 
-KEY = (os.getenv("SECRET_KEY") or secrets.token_hex(32)).encode()
+SECRET = os.getenv("SECRET_KEY", "")
+if not SECRET and os.getenv("ENVIRONMENT", "development").lower() == "production":
+    raise RuntimeError("SECRET_KEY must be configured in production")
+if not SECRET:
+    SECRET = secrets.token_urlsafe(48)
+    import logging
+    logging.getLogger("slowvpn").warning("Using an ephemeral development SECRET_KEY; sessions reset on restart")
+KEY = SECRET.encode()
 sign = lambda m: hmac.new(KEY, m.encode(), hashlib.sha256).hexdigest()
 def token(uid):
     m = f"{uid}.{int(time.time()) + 86400}"; return f"{m}.{sign(m)}"
@@ -24,8 +31,12 @@ def get_db():
 Db = Depends(get_db, scope="function")
 def auth(authorization: str = Header(""), db=Db):
     try:
-        uid, exp, sig = authorization.removeprefix("Bearer ").split(".")
-        assert hmac.compare_digest(sig, sign(f"{uid}.{exp}")) and int(exp) > time.time()
+        scheme, value = authorization.split(" ", 1)
+        if scheme.lower() != "bearer":
+            raise ValueError("invalid authorization scheme")
+        uid, exp, sig = value.split(".")
+        if not hmac.compare_digest(sig, sign(f"{uid}.{exp}")) or int(exp) <= time.time():
+            raise ValueError("invalid or expired token")
         user = db.get(User, int(uid))
         if user is None: raise HTTPException(401, "Войдите в аккаунт")
         return user
@@ -51,6 +62,10 @@ class Patch(BaseModel):
     load: int = Field(ge=0, le=100)
     online: bool
 
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok", "mode": "demo"}
+
 @app.get("/")
 def index(): return FileResponse("web/index.html")
 
@@ -59,10 +74,15 @@ def verify_telegram_init_data(init_data: str):
     if not bot_token:
         raise HTTPException(503, "Telegram Mini App не настроен: отсутствует BOT_TOKEN")
     try:
-        pairs = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+        parsed = urllib.parse.parse_qsl(init_data, keep_blank_values=True, strict_parsing=True)
+        if len(parsed) != len({key for key, _ in parsed}):
+            raise ValueError("duplicate initData field")
+        pairs = dict(parsed)
         received_hash = pairs.pop("hash")
         auth_date = int(pairs["auth_date"])
-        if abs(time.time() - auth_date) > 86400: raise ValueError("expired")
+        age = time.time() - auth_date
+        if age < -60 or age > 3600:
+            raise ValueError("expired or future initData")
         check_string = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
         secret = hmac.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
         expected = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
