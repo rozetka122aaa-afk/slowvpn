@@ -34,14 +34,14 @@ async def section(m: Message):
         u = user(db, m.from_user); p = profile(db, u)
         if i == 0:
             rows = servers(db)
-            text = "Доступные VPN-локации\n" + "\n".join(f"{s['flag']} {s['name']}: {s['ping']} мс, {s['load']}%, {'online' if s['online'] else 'offline'}" for s in rows)
-            markup = kb(*[(f"Подключить {s['flag']}", f"c:{s['code']}") for s in rows])
+            text = "Локации:\n" + "\n".join(f"{x['flag']} {x['name']} — VPN-узел не подключён" for x in rows)
+            markup = None
         elif i == 1: text, markup = status(db, u)
         elif i == 2:
-            text = f"Тариф: {p['plan']} до {p['expires'] or '∞'}\nОперации:\n" + "\n".join(f"{o['date']} {o['plan']} ${o['amount']} (демо)" for o in p['operations'][:5])
-            markup = kb(*[(f"{k.upper()} ${v['price']} (демо)", f"p:{k}") for k, v in PLANS.items()])
+            text = "Оплата и смена тарифов пока не подключены. Покупки недоступны."
+            markup = None
         elif i == 3:
-            text = f"Сессий: {p['count']}\nВремя: {p['time']} с\nИспользовано: {p['used']}/{p['limit']} МБ\n" + "\n".join(f"{h['date']} {h['server']} {h['seconds']} с" for h in p['history'][:5])
+            text = "Статистика VPN появится после подключения реальных VPN-узлов."
         elif i == 4: text = f"Приглашено: {p['referrals']}\nhttps://t.me/{(await m.bot.me()).username}?start={u.id}"
         elif i == 5: text = f"{u.name}\nID {u.id}, тариф {p['plan']}"
         else: text = "Поддержка: напишите владельцу бота или откройте /support."
@@ -54,11 +54,9 @@ async def admin_panel(m: Message):
         if u.role != "admin":
             return await m.answer("Доступ запрещён.")
         users = db.scalars(select(User)).all()
-        sessions_count = len(db.scalars(select(Session)).all())
-        active_count = len(db.scalars(select(Session).where(Session.ended.is_(None))).all())
-        revenue = round(sum(x.amount for x in db.scalars(select(Transaction)).all()), 2)
+        verified = sum(1 for x in users if x.is_verified)
         latest = db.scalars(select(AdminLog).order_by(AdminLog.id.desc()).limit(8)).all()
-        report = "АДМИН-ПАНЕЛЬ\n" + f"Пользователей: {len(users)}\nСессий в базе: {sessions_count}\nАктивных записей: {active_count}\nПлатежи в базе: ${revenue:.2f}\n\nПоследние действия:\n" + ("\n".join(x.action for x in latest) or "Пока нет записей")
+        report = "АДМИН-ПАНЕЛЬ\\n" + f"Пользователей: {len(users)}\\nПодтверждено: {verified}\\n\\nПоследние действия:\\n" + ("\\n".join(x.action for x in latest) or "Пока нет записей")
     await m.answer(report)
 
 @dp.callback_query()
