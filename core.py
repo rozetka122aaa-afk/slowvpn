@@ -99,7 +99,7 @@ def init():
                 db.add(Server(code=c, name=n, flag=f, ping=p, load=random.randint(15, 85)))
         email, pw = os.getenv("ADMIN_EMAIL"), os.getenv("ADMIN_PASSWORD")
         if email and pw and not db.scalar(select(User).where(User.email == email)):
-            new_user(db, "Admin", email=email, password=hash_pw(pw), role="admin")
+            new_user(db, "Admin", email=email, password=hash_pw(pw), role="admin", is_verified=True)
 
 def apply_owner_role(db, u):
     """Grant admin rights only to the explicitly configured Telegram owner."""
@@ -137,21 +137,7 @@ def traffic(s): return s.mb if s.ended else round(seconds(s) * (0.005 if s.slow 
 def used(db, u): return round(sum(traffic(s) for s in sessions(db, u)), 2)
 
 def connect(db, u, code, slow=False, boost=False, ad=False):
-    """code='roulette' picks a random server. Nothing touches the network."""
     raise Err("VPN-узел ещё не настроен. Реальное подключение пока недоступно.")
-    plan = plan_of(db, u)[0]
-    if active(db, u): raise Err("Сначала отключитесь")
-    if used(db, u) >= PLANS[plan]["mb"]: raise Err("Лимит демо-трафика исчерпан")
-    q = select(Server).where(Server.online)
-    if plan == "free": q = q.where(Server.code == "de")
-    if code != "roulette": q = q.where(Server.code == code)
-    options = db.scalars(q).all()
-    if not options: raise Err("Сервер недоступен на вашем тарифе")
-    if boost and plan == "free": raise Err("Ping Boost доступен с Pro")
-    delay = PLANS[plan]["delay"] + (5 if ad else 0) + (4 if slow else 0)
-    s = Session(user_id=u.id, server_id=random.choice(options).id, slow=slow, boost=boost,
-                ready_at=now() + timedelta(seconds=delay))
-    db.add(s); db.flush(); return s
 
 def disconnect(db, u):
     s = active(db, u)
