@@ -204,5 +204,7 @@ def admin_plan(uid: int, plan: str, a=Depends(admin), db=Db):
 def admin_server(code: str, p: Patch, a=Depends(admin), db=Db):
     s = db.scalar(select(Server).where(Server.code == code))
     if not s: raise HTTPException(404, "Нет такого сервера")
-    for k, v in p.model_dump().items(): setattr(s, k, v)
-    db.add(AdminLog(admin_id=a.id, action=f"server {code}: {p.model_dump()}")); return {"ok": True}
+    if p.online:
+        raise HTTPException(409, "Нельзя вручную объявить VPN-узел работающим. Нужна проверка реального узла.")
+    s.online = False
+    db.add(AdminLog(admin_id=a.id, action=f"server {code}: marked offline")); return {"ok": True}
