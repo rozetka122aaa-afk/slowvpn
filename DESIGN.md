@@ -24,9 +24,9 @@ A premium account control panel, not a marketing site. The default route is /acc
 - Logout clears the local bearer token.
 - Location list loads from GET /api/servers.
 - Admin overview loads from GET /api/admin/overview only for an admin.
-- SPA navigation uses delegated click handling and supports browser back/forward.
+- SPA navigation supports browser back/forward.
 - Password visibility toggle and accessible auth tabs.
-- Connect and payment controls remain disabled until actual infrastructure/provider integrations are live.
+- Connect and payment controls remain disabled until actual integrations are live.
 
 ## Data integrity
 Never display fabricated ping, traffic, uptime, active sessions, device counts, payment history, or successful VPN status. Server online flags are not proof of a working VPN tunnel; the UI labels all unverified nodes offline.

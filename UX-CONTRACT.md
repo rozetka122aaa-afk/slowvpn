@@ -15,7 +15,7 @@ The default entry point is the account dashboard at `/account`. The root route r
 - Signed out: email/Telegram authentication.
 - Signed in: identity, email verification, plan/expiry, account reference, notifications.
 - VPN unavailable: connect control is disabled and the missing node is explained.
-- Refresh: reload profile from `GET /api/me`; preserve page and show success/error feedback.
+- Refresh: reload profile from `GET /api/me`; preserve page and show feedback.
 - Logout: clear local bearer token and return to sign-in.
 
 ## Data integrity
@@ -25,4 +25,4 @@ Render only values returned by the API. Never invent device counts, sessions, tr
 Desktop uses a persistent sidebar. Mobile uses a compact horizontal navigation. Panels stack without horizontal page overflow.
 
 ## Accessibility
-Use semantic anchors for navigation and buttons for actions. All controls need visible focus, meaningful labels, and touch-friendly dimensions. Respect reduced-motion preferences.
+Use semantic anchors and buttons. All controls need visible focus, meaningful labels, and touch-friendly dimensions. Respect reduced-motion preferences.
