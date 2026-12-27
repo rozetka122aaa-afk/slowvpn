@@ -8,6 +8,9 @@ from fastapi import FastAPI, Depends, Header, HTTPException
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 from core import *
+from sqlalchemy import func, or_, text
+from starlette.concurrency import run_in_threadpool
+from stars import create_invoice
 
 SECRET = os.getenv("SECRET_KEY", "")
 if not SECRET and os.getenv("ENVIRONMENT", "development").lower() == "production":
@@ -18,12 +21,42 @@ if not SECRET:
     logging.getLogger("slowvpn").warning("Using an ephemeral development SECRET_KEY; sessions reset on restart")
 KEY = SECRET.encode()
 sign = lambda m: hmac.new(KEY, m.encode(), hashlib.sha256).hexdigest()
-def token(uid):
-    m = f"{uid}.{int(time.time()) + 86400}"; return f"{m}.{sign(m)}"
+def token(uid, ver=0):
+    m = f"{uid}.{ver}.{int(time.time()) + 86400}"; return f"{m}.{sign(m)}"
 
 @asynccontextmanager
 async def life(_): init(); yield
 app = FastAPI(title="SlowVPN", lifespan=life)
+
+def limit(key, max_hits, window=900):
+    # один атомарный UPSERT: параллельные запросы не обходят лимит
+    bucket = int(time.time()) // window
+    with DB.begin() as db:
+        db.execute(text("DELETE FROM rate_counters WHERE key = :k AND bucket < :b"), {"k": key, "b": bucket})
+        hits = db.execute(text("INSERT INTO rate_counters (key, bucket, hits) VALUES (:k, :b, 1) "
+            "ON CONFLICT (key, bucket) DO UPDATE SET hits = rate_counters.hits + 1 RETURNING hits"), {"k": key, "b": bucket}).scalar_one()
+    if hits > max_hits:
+        raise HTTPException(429, "Слишком много попыток. Подождите 15 минут.")
+
+def client_ip(request):
+    # заголовку верим только за своим прокси (Railway): TRUSTED_PROXY=1
+    forwarded = request.headers.get("x-forwarded-for")
+    if os.getenv("TRUSTED_PROXY") == "1" and forwarded:
+        return forwarded.split(",")[-1].strip()
+    return request.client.host if request.client else "?"
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    path = request.url.path
+    if path in ("/api/login", "/api/register", "/api/verify-email", "/api/telegram/auth"):
+        try: await run_in_threadpool(limit, f"ip:{path}:{client_ip(request)}", 30)
+        except HTTPException as e: return JSONResponse({"detail": e.detail}, e.status_code)
+    r = await call_next(request)
+    r.headers["X-Content-Type-Options"] = "nosniff"
+    r.headers["Referrer-Policy"] = "no-referrer"
+    r.headers["Content-Security-Policy"] = "frame-ancestors 'self' https://web.telegram.org"
+    if request.url.path.startswith("/api/"): r.headers["Cache-Control"] = "no-store"
+    return r
 
 @app.exception_handler(Err)
 def on_err(_, e): return JSONResponse({"detail": str(e)}, 400)
@@ -36,11 +69,11 @@ def auth(authorization: str = Header(""), db=Db):
         scheme, value = authorization.split(" ", 1)
         if scheme.lower() != "bearer":
             raise ValueError("invalid authorization scheme")
-        uid, exp, sig = value.split(".")
-        if not hmac.compare_digest(sig, sign(f"{uid}.{exp}")) or int(exp) <= time.time():
+        uid, ver, exp, sig = value.split(".")
+        if not hmac.compare_digest(sig, sign(f"{uid}.{ver}.{exp}")) or int(exp) <= time.time():
             raise ValueError("invalid or expired token")
         user = db.get(User, int(uid))
-        if user is None: raise HTTPException(401, "Войдите в аккаунт")
+        if user is None or user.blocked or user.session_ver != int(ver): raise HTTPException(401, "Войдите в аккаунт")
         return user
     except HTTPException: raise
     except Exception: raise HTTPException(401, "Войдите в аккаунт")
@@ -112,7 +145,8 @@ def telegram_auth(payload: TelegramAuth, db=Db):
         u = new_user(db, full_name, tg_id=tg_id, email=None, password=None, is_verified=True)
     u.is_verified = True
     apply_owner_role(db, u)
-    return {"token": token(u.id), "user": {"id": u.id, "name": u.name, "role": u.role}}
+    if u.blocked: raise HTTPException(403, "Аккаунт заблокирован")
+    return {"token": token(u.id, u.session_ver), "user": {"id": u.id, "name": u.name, "role": u.role}}
 
 def send_verification(email, code):
     host = os.getenv("SMTP_HOST", "").strip()
@@ -137,18 +171,25 @@ def verification_digest(uid, code):
 @app.post("/api/register")
 def register(c: Creds, db=Db):
     email = c.email.lower()
-    if db.scalar(select(User).where(User.email == email)): raise Err("Email уже занят")
+    limit("reg:" + email, 3)
+    u = db.scalar(select(User).where(User.email == email))
+    if u and u.is_verified: raise Err("Email уже занят")
     if not all(os.getenv(k) for k in ("SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD")):
         raise HTTPException(503, "Email-подтверждение не настроено. Войдите через Telegram.")
-    u = new_user(db, email.split("@")[0], c.ref, email=email, password=hash_pw(c.password), is_verified=False)
+    if u: u.password = hash_pw(c.password)
+    else: u = new_user(db, email.split("@")[0], c.ref, email=email, password=hash_pw(c.password), is_verified=False)
     code = f"{secrets.randbelow(1000000):06d}"
     db.add(EmailVerification(user_id=u.id, code_hash=verification_digest(u.id, code), expires=datetime.utcnow()+timedelta(minutes=15)))
-    send_verification(email, code)
+    try: send_verification(email, code)
+    except (OSError, smtplib.SMTPException):
+        log.exception("SMTP error")
+        raise HTTPException(503, "Не удалось отправить письмо. Попробуйте позже.")
     return {"verification_required": True, "message": "Код отправлен на email."}
 
 @app.post("/api/verify-email")
 def verify_email(c: VerifyEmail, db=Db):
     email = c.email.lower()
+    limit("verify:" + email, 10)
     u = db.scalar(select(User).where(User.email == email))
     if not u: raise HTTPException(400, "Неверный email или код")
     v = db.scalar(select(EmailVerification).where(EmailVerification.user_id == u.id, EmailVerification.used == False).order_by(EmailVerification.id.desc()))
@@ -156,17 +197,19 @@ def verify_email(c: VerifyEmail, db=Db):
         raise HTTPException(400, "Код истёк. Запросите новый.")
     v.attempts += 1
     if not hmac.compare_digest(v.code_hash, verification_digest(u.id, c.code)):
-        raise HTTPException(400, "Неверный код")
+        return JSONResponse({"detail": "Неверный код"}, 400)  # без raise, чтобы счётчик сохранился
     v.used = True
     u.is_verified = True
-    return {"token": token(u.id), "user": {"id": u.id, "name": u.name}}
+    return {"token": token(u.id, u.session_ver), "user": {"id": u.id, "name": u.name}}
 
 @app.post("/api/login")
 def login(c: Creds, db=Db):
+    limit("login:" + c.email.lower(), 10)
     u = db.scalar(select(User).where(User.email == c.email.lower()))
     if not u or not check_pw(c.password, u.password): raise Err("Неверный email или пароль")
     if not u.is_verified: raise HTTPException(403, "Подтвердите email перед входом.")
-    return {"token": token(u.id)}
+    if u.blocked: raise HTTPException(403, "Аккаунт заблокирован")
+    return {"token": token(u.id, u.session_ver)}
 
 @app.get("/api/me")
 def me(u=Depends(auth), db=Db): return profile(db, u)
@@ -181,25 +224,78 @@ def api_disconnect(u=Depends(auth), db=Db):
 @app.post("/api/buy/{plan}")
 def api_buy(plan: str, u=Depends(auth), db=Db):
     raise HTTPException(503, "Оплата ещё не подключена. Тарифы пока нельзя приобрести.")
-@app.get("/api/admin/overview")
-def overview(a=Depends(admin), db=Db):
-    users = db.scalars(select(User)).all()
-    return dict(
-        users=[dict(id=u.id, name=u.name, email=u.email, role=u.role, verified=u.is_verified, plan=plan_of(db, u)[0]) for u in users],
-        verified=sum(1 for u in users if u.is_verified),
-        signups=Counter(u.created.date().isoformat() for u in users),
-        logs=[f"{l.created:%d.%m %H:%M} {l.action}" for l in db.scalars(select(AdminLog).order_by(AdminLog.id.desc()).limit(20))]
-    )
-@app.get("/api/admin/users/{uid}")
-def user_card(uid: int, a=Depends(admin), db=Db):
+@app.post("/api/stars/invoice")
+async def stars_invoice(u=Depends(auth)):
+    if not u.tg_id: raise Err("Оплата доступна только при входе через Telegram")
+    limit(f"stars:{u.id}", 10)
+    return {"link": await create_invoice(u.id)}
+def staff(u=Depends(auth)):
+    if u.role not in ("admin", "support"): raise HTTPException(403, "Только для команды")
+    return u
+def pay_row(p):
+    return dict(date=p.created.date().isoformat(), amount=p.amount, status=p.status, user=p.user_id, charge=p.charge_id)
+def payments_of(db, *where):
+    return [pay_row(p) for p in db.scalars(select(StarPayment).where(*where).order_by(StarPayment.id.desc()).limit(20))]
+def target(db, uid):
     u = db.get(User, uid)
     if not u: raise HTTPException(404, "Нет такого пользователя")
-    return profile(db, u)
+    return u
+
+@app.get("/api/me/payments")
+def my_payments(u=Depends(auth), db=Db):
+    return [{k: v for k, v in p.items() if k in ("date", "amount", "status")} for p in payments_of(db, StarPayment.user_id == u.id)]
+@app.post("/api/logout-all")
+def logout_all(u=Depends(auth)):
+    u.session_ver += 1
+    return {"ok": True}
+
+@app.get("/api/admin/overview")
+def overview(q: str = "", a=Depends(staff), db=Db):
+    count = lambda M, *w: db.scalar(select(func.count(M.id)).where(*w))
+    query = select(User).order_by(User.id.desc()).limit(30)
+    q = q.strip()[:100]
+    if a.role == "support":
+        found = []
+        if q:
+            match = [User.email == q.lower(), User.tg_id == q]
+            if q.isdecimal() and len(q) < 10: match.append(User.id == int(q))
+            found = db.scalars(select(User).where(or_(*match)).limit(5)).all()
+        return dict(me=a.role, users=[dict(id=u.id, name=u.name, role=u.role, blocked=u.blocked, plan=plan_of(db, u)[0]) for u in found])
+    if q:
+        match = [User.email.icontains(q, autoescape=True), User.name.icontains(q, autoescape=True), User.tg_id == q]
+        if q.isdecimal() and len(q) < 10: match.append(User.id == int(q))
+        query = query.where(or_(*match))
+    return dict(
+        me=a.role,
+        stats=dict(users=count(User), pro=count(Subscription, Subscription.plan != "free", Subscription.expires > now()),
+                   stars=db.scalar(select(func.sum(StarPayment.amount)).where(StarPayment.status == "paid")) or 0,
+                   rejected=count(StarPayment, StarPayment.status == "rejected")),
+        users=[dict(id=u.id, name=u.name, email=u.email, tg=u.tg_id, role=u.role, blocked=u.blocked, plan=plan_of(db, u)[0]) for u in db.scalars(query)],
+        payments=payments_of(db),
+        logs=[f"{l.created:%d.%m %H:%M} #{l.admin_id}: {l.action}" for l in db.scalars(select(AdminLog).order_by(AdminLog.id.desc()).limit(20))])
+@app.get("/api/admin/users/{uid}")
+def user_card(uid: int, a=Depends(staff), db=Db):
+    u = target(db, uid)
+    if a.role == "support":
+        plan, exp = plan_of(db, u)
+        return dict(ref=u.id, name=u.name, blocked=u.blocked, plan=plan, expires=exp and exp.date().isoformat(),
+                    payments=[{k: p[k] for k in ("date", "amount", "status")} for p in payments_of(db, StarPayment.user_id == uid)])
+    return {**profile(db, u), "blocked": u.blocked, "tg": u.tg_id, "payments": payments_of(db, StarPayment.user_id == uid)}
 @app.post("/api/admin/users/{uid}/plan/{plan}")
 def admin_plan(uid: int, plan: str, a=Depends(admin), db=Db):
-    u = db.get(User, uid)
-    if not u: raise HTTPException(404, "Нет такого пользователя")
-    set_plan(db, u, plan); db.add(AdminLog(admin_id=a.id, action=f"user {uid} → {plan}")); return {"ok": True}
+    set_plan(db, target(db, uid), plan); db.add(AdminLog(admin_id=a.id, action=f"user {uid} → {plan}")); return {"ok": True}
+@app.post("/api/admin/users/{uid}/block/{state}")
+def admin_block(uid: int, state: bool, a=Depends(admin), db=Db):
+    u = target(db, uid)
+    if u.id == a.id or u.role == "admin": raise HTTPException(409, "Админа заблокировать нельзя")
+    u.blocked = state; u.session_ver += 1
+    db.add(AdminLog(admin_id=a.id, action=f"user {uid} {'blocked' if state else 'unblocked'}")); return {"ok": True}
+@app.post("/api/admin/users/{uid}/role/{role}")
+def admin_role(uid: int, role: str, a=Depends(admin), db=Db):
+    if not a.tg_id or a.tg_id != os.getenv("OWNER_ID", "").strip(): raise HTTPException(403, "Только владелец")
+    u = target(db, uid)
+    if role not in ("user", "support", "admin") or u.id == a.id: raise HTTPException(400, "Нельзя назначить эту роль")
+    u.role = role; db.add(AdminLog(admin_id=a.id, action=f"user {uid} role {role}")); return {"ok": True}
 @app.patch("/api/admin/servers/{code}")
 def admin_server(code: str, p: Patch, a=Depends(admin), db=Db):
     s = db.scalar(select(Server).where(Server.code == code))

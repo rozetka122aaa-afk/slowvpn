@@ -16,6 +16,7 @@ def normalize_database_url(url):
 engine = create_engine(normalize_database_url(os.getenv("DATABASE_URL", "sqlite:///slowvpn.db")))
 DB = sessionmaker(engine, expire_on_commit=False)
 now = lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+SUBSCRIPTION_DAYS = 7
 PLANS = {"free": dict(price=0, mb=100, delay=6), "pro": dict(price=4.99, mb=10240, delay=3),
          "ultra": dict(price=12.99, mb=102400, delay=1)}
 
@@ -31,6 +32,21 @@ class User(Row, Base):
     name: Mapped[str]
     role: Mapped[str] = col(default="user")
     is_verified: Mapped[bool] = col(Boolean, default=False)
+    blocked: Mapped[bool] = col(Boolean, default=False)
+    session_ver: Mapped[int] = col(default=0)
+class Hit(Row, Base):
+    __tablename__ = "rate_hits"
+    key: Mapped[str] = col(index=True)
+class RateCounter(Base):
+    __tablename__ = "rate_counters"
+    key: Mapped[str] = col(primary_key=True)
+    bucket: Mapped[int] = col(primary_key=True)
+    hits: Mapped[int]
+class Reminder(Row, Base):
+    __tablename__ = "reminders"
+    key: Mapped[str] = col(unique=True)
+    status: Mapped[str] = col(default="pending", server_default="sent")
+    attempts: Mapped[int] = col(default=0, server_default="0")
 class EmailVerification(Row, Base):
     __tablename__ = "email_verifications"
     user_id: Mapped[int] = col(ForeignKey("users.id"))
@@ -66,6 +82,16 @@ class Transaction(Row, Base):
     user_id: Mapped[int] = col(ForeignKey("users.id"))
     plan: Mapped[str]
     amount: Mapped[float]
+class StarPayment(Row, Base):
+    __tablename__ = "star_payments"
+    charge_id: Mapped[str] = col(unique=True)
+    user_id: Mapped[int | None] = col(ForeignKey("users.id"), index=True)
+    amount: Mapped[int]
+    currency: Mapped[str | None]
+    payer_id: Mapped[str | None]
+    payload: Mapped[str | None]
+    until: Mapped[datetime | None]
+    status: Mapped[str] = col(default="paid")  # paid | rejected; older rows may retain legacy states
 class Referral(Row, Base):
     __tablename__ = "referrals"
     referrer_id: Mapped[int] = col(ForeignKey("users.id"))
@@ -87,21 +113,22 @@ def hash_pw(p, salt=None):
 def check_pw(p, h): return bool(h) and hmac.compare_digest(hash_pw(p, h.split("$")[0]), h)
 
 def init():
-    Base.metadata.create_all(engine)
-    from sqlalchemy import inspect, text
-    if "is_verified" not in {c["name"] for c in inspect(engine).get_columns("users")}:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE users ADD COLUMN is_verified BOOLEAN NOT NULL DEFAULT TRUE"))
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+    cfg = Config()
+    cfg.set_main_option("script_location", os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations"))
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":  # сайт и бот стартуют одновременно
+            conn.execute(text("SELECT pg_advisory_xact_lock(727001)"))
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "head")
     with DB.begin() as db:
         if not db.scalar(select(Server)):
             for c, n, f in [("de","Германия","🇩🇪"),("nl","Нидерланды","🇳🇱"),("us","США","🇺🇸"),
                             ("pl","Польша","🇵🇱"),("fi","Финляндия","🇫🇮"),("ua","Украина","🇺🇦")]:
                 db.add(Server(code=c, name=n, flag=f, ping=0, load=0, online=False))
-        for server in db.scalars(select(Server)).all():
-            server.online = False
-            server.ping = 0
-            server.load = 0
-        email, pw = os.getenv("ADMIN_EMAIL"), os.getenv("ADMIN_PASSWORD")
+        email, pw = os.getenv("ADMIN_EMAIL", "").strip().lower(), os.getenv("ADMIN_PASSWORD")
         if email and pw and not db.scalar(select(User).where(User.email == email)):
             new_user(db, "Admin", email=email, password=hash_pw(pw), role="admin", is_verified=True)
 
@@ -127,7 +154,7 @@ def plan_of(db, u):
 def set_plan(db, u, plan):
     if plan not in PLANS: raise Err("Неизвестный тариф")
     s = db.scalar(select(Subscription).where(Subscription.user_id == u.id))
-    s.plan, s.expires = plan, None if plan == "free" else now() + timedelta(days=30)
+    s.plan, s.expires = plan, None if plan == "free" else now() + timedelta(days=SUBSCRIPTION_DAYS)
 
 def buy(db, u, plan):
     set_plan(db, u, plan)
