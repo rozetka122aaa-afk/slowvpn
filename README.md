@@ -5,6 +5,7 @@ SlowVPN is a Telegram-connected account portal for a future VPN service.
 ## Current functionality
 - Multi-page responsive portal with CSS 3D hero and pages for overview, locations, plans, account, support and admin.
 - Telegram Mini App authentication using Telegram's signed initData.
+- Website login using Telegram OpenID Connect (Authorization Code + PKCE, signed ID-token verification).
 - Email registration with six-digit verification codes (SMTP required).
 - Owner-only Telegram command: `/админпанель`.
 - Admin API protected by the owner role.

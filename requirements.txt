@@ -6,3 +6,4 @@ aiogram>=3,<4
 alembic>=1.13,<2
 pytest
 httpx
+PyJWT[crypto]>=2.8,<3

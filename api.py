@@ -4,8 +4,8 @@ from datetime import datetime, timedelta
 import urllib.parse
 from collections import Counter
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, Header, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, Depends, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from core import *
 from sqlalchemy import func, or_, text
@@ -48,7 +48,7 @@ def client_ip(request):
 @app.middleware("http")
 async def security_headers(request, call_next):
     path = request.url.path
-    if path in ("/api/login", "/api/register", "/api/verify-email", "/api/telegram/auth"):
+    if path in ("/api/login", "/api/register", "/api/verify-email", "/api/telegram/auth", "/api/telegram/login", "/api/telegram/callback"):
         try: await run_in_threadpool(limit, f"ip:{path}:{client_ip(request)}", 30)
         except HTTPException as e: return JSONResponse({"detail": e.detail}, e.status_code)
     r = await call_next(request)
@@ -110,6 +110,106 @@ def healthz():
 @app.get("/account")
 @app.get("/admin")
 def index(): return FileResponse("web/index.html")
+
+
+def telegram_oidc_config():
+    client_id = os.getenv("TELEGRAM_CLIENT_ID", "").strip()
+    client_secret = os.getenv("TELEGRAM_CLIENT_SECRET", "").strip()
+    base_url = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+    if not client_id or not client_secret or not base_url.startswith("https://"):
+        raise HTTPException(503, "Telegram Login не настроен: задайте TELEGRAM_CLIENT_ID, TELEGRAM_CLIENT_SECRET и HTTPS WEBAPP_URL")
+    return client_id, client_secret, base_url
+
+@app.get("/api/telegram/login")
+def telegram_login(request: Request):
+    client_id, client_secret, base_url = telegram_oidc_config()
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    challenge = __import__("base64").urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    redirect_uri = base_url + "/api/telegram/callback"
+    params = urllib.parse.urlencode({
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid profile",
+        "state": state,
+        "nonce": nonce,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+    response = RedirectResponse("https://oauth.telegram.org/auth?" + params, status_code=302)
+    secure = request.url.scheme == "https"
+    for name, value in (("tg_oauth_state", state), ("tg_oauth_nonce", nonce), ("tg_oauth_verifier", verifier)):
+        response.set_cookie(name, value, max_age=600, httponly=True, secure=secure, samesite="lax", path="/api/telegram")
+    return response
+
+@app.get("/api/telegram/callback")
+def telegram_callback(request: Request, code: str = "", state: str = "", error: str = "", db=Db):
+    client_id, client_secret, base_url = telegram_oidc_config()
+    def fail():
+        response = RedirectResponse("/account?auth_error=telegram", status_code=303)
+        for name in ("tg_oauth_state", "tg_oauth_nonce", "tg_oauth_verifier"):
+            response.delete_cookie(name, path="/api/telegram")
+        return response
+    expected_state = request.cookies.get("tg_oauth_state", "")
+    nonce = request.cookies.get("tg_oauth_nonce", "")
+    verifier = request.cookies.get("tg_oauth_verifier", "")
+    if error or not code or not state or not expected_state or not hmac.compare_digest(state, expected_state) or not nonce or not verifier:
+        return fail()
+    try:
+        import base64
+        import jwt
+        redirect_uri = base_url + "/api/telegram/callback"
+        body = urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": client_id,
+            "code_verifier": verifier,
+        }).encode()
+        basic = base64.b64encode(f"{client_id}:{client_secret}".encode()).decode()
+        req = urllib.request.Request(
+            "https://oauth.telegram.org/token",
+            data=body,
+            headers={"Authorization": "Basic " + basic, "Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=12) as result:
+            tokens = json.loads(result.read().decode())
+        id_token = tokens.get("id_token")
+        if not id_token:
+            raise ValueError("Missing Telegram ID token")
+        jwks = jwt.PyJWKClient("https://oauth.telegram.org/.well-known/jwks.json", cache_keys=True)
+        signing_key = jwks.get_signing_key_from_jwt(id_token)
+        claims = jwt.decode(
+            id_token, signing_key.key, algorithms=["RS256"], audience=client_id,
+            issuer="https://oauth.telegram.org", options={"require": ["exp", "iat", "iss", "aud", "sub"]},
+        )
+        if not hmac.compare_digest(str(claims.get("nonce", "")), nonce):
+            raise ValueError("Invalid Telegram nonce")
+        tg_id = str(claims.get("id") or claims["sub"])
+        if not tg_id.isdigit():
+            raise ValueError("Invalid Telegram user id")
+        full_name = (claims.get("name") or " ".join(x for x in [claims.get("given_name"), claims.get("family_name")] if x)).strip() or "Telegram user"
+        u = db.scalar(select(User).where(User.tg_id == tg_id))
+        if u is None:
+            u = new_user(db, full_name, tg_id=tg_id, email=None, password=None, is_verified=True)
+        u.name = full_name
+        u.is_verified = True
+        apply_owner_role(db, u)
+        if u.blocked:
+            raise HTTPException(403, "Аккаунт заблокирован")
+        session = token(u.id, u.session_ver)
+        response = RedirectResponse(base_url + "/account#telegram_token=" + urllib.parse.quote(session), status_code=303)
+        for name in ("tg_oauth_state", "tg_oauth_nonce", "tg_oauth_verifier"):
+            response.delete_cookie(name, path="/api/telegram")
+        return response
+    except HTTPException:
+        raise
+    except Exception:
+        log.exception("Telegram OIDC login failed")
+        return fail()
 
 def verify_telegram_init_data(init_data: str):
     bot_token = os.getenv("BOT_TOKEN", "")
