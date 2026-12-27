@@ -1,7 +1,7 @@
 import os, hmac, hashlib, time, secrets, json, smtplib
 from email.message import EmailMessage
 from datetime import datetime, timedelta
-import urllib.parse
+import urllib.parse, urllib.request
 from collections import Counter
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
@@ -139,7 +139,7 @@ def telegram_login(request: Request):
         "code_challenge_method": "S256",
     })
     response = RedirectResponse("https://oauth.telegram.org/auth?" + params, status_code=302)
-    secure = request.url.scheme == "https"
+    secure = os.getenv("ENVIRONMENT", "development").lower() == "production"
     for name, value in (("tg_oauth_state", state), ("tg_oauth_nonce", nonce), ("tg_oauth_verifier", verifier)):
         response.set_cookie(name, value, max_age=600, httponly=True, secure=secure, samesite="lax", path="/api/telegram")
     return response
